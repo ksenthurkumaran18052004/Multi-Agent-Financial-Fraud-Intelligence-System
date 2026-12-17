@@ -28,7 +28,11 @@ def contract_input_to_jsonschema(input_schema: Dict[str, str]) -> Dict[str, Any]
     for key, desc in (input_schema or {}).items():
         d = _normalize_descriptor(str(desc))
         # detect 0|1 boolean shorthand
-        if "0|1" in d or "bool" in d:
+        if "0|1" in d:
+            props[key] = {"anyOf": [{"type": "boolean"}, {"type": "integer", "enum": [0, 1]}]}
+            required.append(key)
+            continue
+        if "bool" in d:
             props[key] = {"type": "boolean"}
             required.append(key)
             continue
