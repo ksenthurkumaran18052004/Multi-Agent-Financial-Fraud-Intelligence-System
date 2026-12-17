@@ -53,14 +53,17 @@ CONTRACT = AgentContract(
 
 
 def _validate_evaluator_output(output: str) -> list[str]:
-    errors: list[str] = []
-    if not re.search(r"DECISION:\s*(APPROVE|FLAG|BLOCK)\b", output, re.IGNORECASE):
-        errors.append("Missing or invalid DECISION field.")
-    if not re.search(r"CONFIDENCE:\s*([0-9]*\.?[0-9]+)", output, re.IGNORECASE):
-        errors.append("Missing CONFIDENCE field.")
-    if not re.search(r"REASON:\s*.+", output, re.IGNORECASE):
-        errors.append("Missing REASON field.")
-    return errors
+    match = re.fullmatch(
+        r"DECISION:[ \t]*(APPROVE|FLAG|BLOCK)[ \t]*\r?\n"
+        r"CONFIDENCE:[ \t]*([0-9]+(?:\.[0-9]+)?|\.[0-9]+)[ \t]*\r?\n"
+        r"REASON:[ \t]*(\S[^\r\n]*)", output.strip(), re.IGNORECASE
+    )
+    if not match:
+        return ["Expected exactly DECISION, CONFIDENCE and REASON fields."]
+    confidence = float(match.group(2))
+    if not 0 <= confidence <= 1:
+        return ["CONFIDENCE must be in [0, 1]."]
+    return []
 
 
 class EvaluatorAgent(BaseAgent):
@@ -106,36 +109,14 @@ Make the final decision."""
         )
 
     def _parse(self, raw: str, fallback_action: str) -> dict:
-        parse_errors: list[str] = []
-        decision = "FLAG"
-        confidence = 0.5
-        reason = raw
-
-        m = re.search(r"DECISION:\s*(APPROVE|FLAG|BLOCK)", raw, re.IGNORECASE)
-        if m:
-            decision = m.group(1).upper()
-        else:
-            parse_errors.append("DECISION")
-
-        m = re.search(r"CONFIDENCE:\s*([0-9.]+)", raw, re.IGNORECASE)
-        if m:
-            confidence = min(1.0, max(0.0, float(m.group(1))))
-        else:
-            parse_errors.append("CONFIDENCE")
-
-        m = re.search(r"REASON:\s*(.+)", raw, re.IGNORECASE)
-        if m:
-            reason = m.group(1).strip()
-        else:
-            parse_errors.append("REASON")
-
-        if parse_errors:
-            fallback = fallback_action.upper() if fallback_action else "FLAG"
-            decision = fallback if fallback in {"APPROVE", "FLAG", "BLOCK"} else "FLAG"
-            confidence = min(confidence, 0.35)
-            reason = (
-                "Evaluator output was non-compliant; downgraded to uncertain decision path and "
-                "requires human review."
-            )
-
-        return {"decision": decision, "confidence": confidence, "reason": reason}
+        if _validate_evaluator_output(raw):
+            return {
+                "decision": "FLAG", "confidence": 0.0,
+                "reason": "Evaluator output was non-compliant; human review required.",
+            }
+        lines = raw.strip().splitlines()
+        return {
+            "decision": lines[0].split(":", 1)[1].strip().upper(),
+            "confidence": float(lines[1].split(":", 1)[1].strip()),
+            "reason": lines[2].split(":", 1)[1].strip(),
+        }
