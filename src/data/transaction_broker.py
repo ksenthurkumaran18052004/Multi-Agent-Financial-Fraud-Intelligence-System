@@ -46,7 +46,7 @@ class TransactionBroker:
         stream_group: str = REDIS_STREAM_GROUP,
         consumer_name: str = REDIS_STREAM_CONSUMER,
     ):
-        self.redis_url = redis_url or REDIS_URL
+        self.redis_url = REDIS_URL if redis_url is None else redis_url
         self.stream_key = stream_key
         self.stream_group = stream_group
         self.consumer_name = consumer_name
@@ -137,7 +137,7 @@ class TransactionBroker:
 
         with self._lock:
             self._fallback_queue.append(payload)
-        return {"stream_id": f"memory-{uuid.uuid4().hex[:12]}", "source": "memory-fallback"}
+        return {"stream_id": f"memory-{uuid.uuid4().hex[:12]}", "source": "memory-fallback" if self.enabled else "memory"}
 
     def _decode_stream_fields(self, stream_id: str, fields: dict) -> StreamRecord:
         payload = fields.get("payload")
@@ -160,21 +160,27 @@ class TransactionBroker:
                         consumername=self.consumer_name,
                         streams={self.stream_key: ">"},
                         count=1,
-                        block=block_ms,
+                        block=max(1, block_ms),
                     )
 
                     if not messages and seed_fn is not None:
                         seed_tx = seed_fn()
                         publish_meta = self.publish(seed_tx)
-                        messages = client.xreadgroup(
-                            groupname=self.stream_group,
-                            consumername=self.consumer_name,
-                            streams={self.stream_key: ">"},
-                            count=1,
-                            block=0,
-                        )
-                        if not messages:
-                            return StreamRecord(transaction=seed_tx, stream_id=publish_meta["stream_id"], source=publish_meta["source"])
+                        if publish_meta["source"] == "redis":
+                            messages = client.xreadgroup(
+                                groupname=self.stream_group,
+                                consumername=self.consumer_name,
+                                streams={self.stream_key: ">"},
+                                count=1,
+                                block=max(1, block_ms),
+                            )
+                        else:
+                            with self._lock:
+                                if self._fallback_queue:
+                                    tx = self._fallback_queue.popleft()
+                                    return StreamRecord(tx, f"memory-{uuid.uuid4().hex[:12]}", "memory-fallback")
+                        # A different consumer may have received the seed.
+                        # Never treat a published-but-unread Redis entry as ours.
 
                     if messages:
                         _, entries = messages[0]
@@ -196,10 +202,11 @@ class TransactionBroker:
         return StreamRecord(transaction=tx, stream_id=f"memory-{uuid.uuid4().hex[:12]}", source="memory-seeded")
 
     def ack(self, stream_id: str) -> None:
-        if not self.enabled or not stream_id:
+        if not self.enabled or not stream_id or stream_id.startswith("memory-"):
             return
         client = self._get_client()
-        client.xack(self.stream_key, self.stream_group, stream_id)
+        if client is not None:
+            client.xack(self.stream_key, self.stream_group, stream_id)
 
 
 _BROKER: TransactionBroker | None = None
