@@ -63,15 +63,16 @@ class _Node:
 
 
 class MCTSReasoner:
-    def __init__(self, risk_score: float, anomaly_score: float, rag_hits: int = 0):
+    def __init__(self, risk_score: float, anomaly_score: float, rag_hits: int = 0, *, seed: int | None = None):
         self.risk_score    = risk_score
         self.anomaly_score = anomaly_score
         self.rag_hits      = rag_hits
+        self._rng = random if seed is None else random.Random(seed)
         self.nodes         = {a: _Node(a) for a in ACTIONS}
 
     def _simulate(self, action: str) -> float:
         """One simulation: perturb evidence, compute reward."""
-        noise = random.gauss(0, 0.05)
+        noise = self._rng.gauss(0, 0.05)
         risk    = min(1.0, max(0.0, self.risk_score    + noise))
         anomaly = min(0.5, max(-1.0, self.anomaly_score + noise * 0.5))
         return _reward(action, risk, anomaly, self.rag_hits)
