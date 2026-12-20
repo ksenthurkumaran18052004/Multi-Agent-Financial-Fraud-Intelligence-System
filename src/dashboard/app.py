@@ -85,14 +85,14 @@ def _format_broker_status(status: dict) -> str:
     mode = status.get("mode", "unknown")
     connected = status.get("connected", False)
     label = "Connected" if connected else "Disconnected"
-    if mode == "memory":
+    if mode in ("memory", "memory-fallback"):
         return "Local fallback"
     return f"{label} · Redis Streams"
 
 
 # ── Core: analyze one transaction with full thinking display ─────────────────
 
-def analyze_with_thinking(tx: dict) -> dict:
+def analyze_with_thinking(tx: dict, *, seed=None, use_broker=True) -> dict:
     """
     Runs the full agent pipeline inside an st.status() block.
     Each agent streams its tokens live — looks like Claude thinking.
@@ -112,7 +112,7 @@ def analyze_with_thinking(tx: dict) -> dict:
     fraud_ag     = FraudAgent()
     insight_ag   = InsightAgent()
     evaluator_ag = EvaluatorAgent()
-    broker = get_transaction_broker()
+    broker = get_transaction_broker() if use_broker else None
 
     result = {}
 
@@ -149,7 +149,7 @@ def analyze_with_thinking(tx: dict) -> dict:
 
         # ── Step 3: MCTS ─────────────────────────────────────────────────────
         st.markdown("#### 🌳 Step 3 — MCTS Decision Simulation")
-        mcts = MCTSReasoner(risk_score=risk_score, anomaly_score=anomaly_score, rag_hits=len(rag_results))
+        mcts = MCTSReasoner(risk_score=risk_score, anomaly_score=anomaly_score, rag_hits=len(rag_results), seed=seed)
         mcts_action, n_sims = mcts.search()
         mcts_summary = mcts.summary()
         mcts_row = "  ".join(
@@ -164,8 +164,9 @@ def analyze_with_thinking(tx: dict) -> dict:
             unsafe_allow_html=True,
         )
 
-        stream_status = broker.health()
-        st.caption(f"Stream broker: {_format_broker_status(stream_status)}")
+        if broker is not None:
+            stream_status = broker.health()
+            st.caption(f"Stream broker: {_format_broker_status(stream_status)}")
 
         # ── Step 4: Planner agent ────────────────────────────────────────────
         st.markdown("#### 🤖 Agent 1 — Planner")
@@ -266,6 +267,13 @@ def analyze_with_thinking(tx: dict) -> dict:
 
 # ── Page header ──────────────────────────────────────────────────────────────
 
+experience = st.sidebar.radio("Experience", ["Live stream", "OVO project demo"])
+if experience == "OVO project demo":
+    from src.dashboard.demo import render_demo
+    st.session_state.streaming = False
+    render_demo(st, analyze_with_thinking)
+    st.stop()
+
 col_title, col_status = st.columns([4, 1])
 with col_title:
     st.title("🛡️ AFDIS — Live Fraud Detection")
@@ -313,7 +321,7 @@ frate   = (blocked + flagged) / max(total, 1)
 
 m1, m2, m3, m4, m5 = st.columns(5)
 m1.metric("Processed",   total)
-m2.metric("Fraud Rate",  f"{frate:.1%}")
+m2.metric("Flag / Block Rate",  f"{frate:.1%}")
 m3.metric("🚫 Blocked",  blocked)
 m4.metric("⚠️ Flagged",  flagged)
 m5.metric("✅ Approved", approved)
@@ -396,8 +404,10 @@ if st.session_state.streaming:
         st.session_state.results.append(result)
         broker.ack(record.stream_id)
     except Exception:
-        broker.ack(record.stream_id)
-        raise
+        st.session_state.streaming = False
+        st.error("Stream analysis failed; processing stopped. Check API configuration and model artifacts. "
+                 "Failed Redis messages were not acknowledged.")
+        st.stop()
 
     time.sleep(1)
     st.rerun()

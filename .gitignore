@@ -30,3 +30,4 @@ broker_debug.log
 
 # Streamlit cache
 .streamlit/
+.venv-local/

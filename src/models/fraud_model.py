@@ -49,13 +49,13 @@ def predict(model_or_tx, X: np.ndarray = None):
         _model = load()
         X = preprocess_transaction(model_or_tx)
         raw_score  = float(_model.decision_function(X)[0])
-        is_anomaly = _model.predict(X)[0] == -1
+        is_anomaly = bool(_model.predict(X)[0] == -1)
         return raw_score, is_anomaly
 
     model      = model_or_tx
     score      = float(model.decision_function(X)[0])
     label      = model.predict(X)[0]
-    is_anomaly = label == -1
+    is_anomaly = bool(label == -1)
     anomaly_score = round(max(0.0, min(1.0, (-score + 0.5) / 0.5)), 4)
     patterns = []
     if is_anomaly:

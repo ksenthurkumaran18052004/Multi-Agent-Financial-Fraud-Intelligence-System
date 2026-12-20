@@ -145,3 +145,14 @@ python run_dashboard.py
 - The dashboard is the UI layer; the API and dashboard can be deployed separately.
 - The broker automatically falls back to memory when Redis is unavailable.
 - The project is designed to work with live Redis on deployment, but still remain usable locally without it.
+
+
+## Two-minute interview demo
+
+Launch the existing dashboard with `python run_dashboard.py`, then choose
+**OVO project demo** in the sidebar. The offline walkthrough compares two
+fixed synthetic cases without calling Together or Redis; local model evidence
+is shown only when the real artifacts and dependencies are available. The
+optional live AI mode runs the existing pipeline on the same inputs.
+
+See [the recording script and preflight checklist](docs/OVO_DEMO.md).
