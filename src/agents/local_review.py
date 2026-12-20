@@ -1,5 +1,6 @@
 """Run the existing five agent roles with one local Ollama model."""
-from dataclasses import replace
+import json
+import math
 
 from src.agents.planner_agent import PlannerAgent
 from src.agents.risk_agent import RiskAgent
@@ -37,28 +38,73 @@ def run_agents(tx, evidence, progress, client):
     planner, risk, fraud, insight, evaluator = (
         PlannerAgent(), RiskAgent(), FraudAgent(), InsightAgent(), EvaluatorAgent()
     )
-    agents = [planner, risk, fraud, insight, evaluator]
-    for agent in agents:
-        agent.model = "llama3.2:3b"
-        agent._client = client
-        agent.determinism = replace(agent.determinism, max_retries=0, timeout_s=180)
     rules = retrieve_local(tx)
     score, anomaly = evidence["risk_score"], evidence["anomaly_score"]
     unusual, action = evidence["is_anomaly"], evidence["mcts_action"]
-    progress("Planner")
-    plan = planner.plan(tx)
-    progress("Risk analyst")
-    risk_text = risk.interpret(tx, score)
-    progress("Fraud specialist")
-    fraud_text = fraud.analyze(tx, anomaly, unusual, rules)
-    progress("Insight analyst")
-    synthesis = insight.synthesize(tx, plan, risk_text, fraud_text, score, anomaly)
-    progress("Evaluator")
-    decision = evaluator.decide(tx, score, anomaly, unusual, action, synthesis)
-    outputs = dict(planner=plan, risk=risk_text, fraud=fraud_text,
-                   insight=synthesis, evaluator=decision["reason"])
-    invalid = [a.name for a in agents if a.last_trace and not a.last_trace.output_valid]
-    if invalid:
+    outputs, errors = {}, {}
+    result = {**evidence, "agent_reasoning": outputs, "validation_errors": errors,
+              "rag_rules_matched": rules}
+
+    def ask(agent, label, prompt, count):
+        progress(label)
+        name = agent.contract.agent_name
+        fields = ({f"point_{i+1}": {"type": "string"} for i in range(count)} if count else {
+            "decision": {"type": "string", "enum": ["APPROVE", "FLAG", "BLOCK"]},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "reason": {"type": "string"},
+        })
+        schema = {"type": "object", "properties": fields, "required": list(fields),
+                  "additionalProperties": False}
+        instruction = (f"Write {count} distinct concise observations, one per point."
+                       if count else "Choose APPROVE, FLAG for human review, or BLOCK. Explain why.")
+        response = client.chat.completions.create(
+            model="llama3.2:3b", temperature=0, timeout=180, max_tokens=320,
+            messages=[{"role": "system", "content": (
+                f"You are the {label}. {agent.contract.objective} {instruction} "
+                "Use only the supplied evidence. Risk scores are not proof of fraud. "
+                "Retrieved examples are references, not verified events. Return only JSON "
+                "with these fields: " + ", ".join(fields))},
+                {"role": "user", "content": prompt}],
+            response_format={"type": "json_schema", "json_schema": {
+                "name": name, "strict": True, "schema": schema}},
+        )
+        try:
+            choice = response.choices[0]
+            if choice.finish_reason == "length":
+                raise ValueError
+            obj = json.loads(choice.message.content)
+            if not isinstance(obj, dict) or set(obj) != set(fields):
+                raise ValueError
+            for key, spec in fields.items():
+                if spec["type"] == "string" and (not isinstance(obj[key], str) or not obj[key].strip()):
+                    raise ValueError
+            if count:
+                # Explicit fields preserve decimals, times and bullet formatting.
+                points = [obj[k].strip() for k in fields]
+                if len(set(points)) != count:
+                    raise ValueError
+                outputs[name] = "\n".join(points)
+                return outputs[name]
+            c = obj["confidence"]
+            if (obj["decision"] not in fields["decision"]["enum"] or
+                    type(c) not in (int, float) or not math.isfinite(c) or not 0 <= c <= 1):
+                raise ValueError
+            outputs[name] = obj["reason"]
+            return obj
+        except (ValueError, TypeError, IndexError, OverflowError):
+            errors[name] = f"{label} returned an incomplete or invalid response."
+            return None
+
+    plan = ask(planner, "Planner", planner._prompt(tx), 3)
+    risk_text = ask(risk, "Risk analyst", risk._prompt(tx, score), 2)
+    fraud_text = ask(fraud, "Fraud specialist", fraud._prompt(tx, anomaly, unusual, rules), 3)
+    if not errors:
+        synthesis = ask(insight, "Insight analyst", insight._prompt(
+            tx, plan, risk_text, fraud_text, score, anomaly), 4)
+    if not errors:
+        decision = ask(evaluator, "Evaluator", evaluator._prompt(
+            tx, score, anomaly, unusual, action, synthesis), 0)
+    if errors:
         decision = dict(decision="FLAG", confidence=0.0,
-                        reason="Human review required. Invalid response from " + ", ".join(invalid))
-    return {**evidence, **decision, "agent_reasoning": outputs, "rag_rules_matched": rules}
+                        reason="Human review required because agent validation failed.")
+    return {**result, **decision}
