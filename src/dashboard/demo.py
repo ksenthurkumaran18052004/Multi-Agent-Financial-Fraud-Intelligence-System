@@ -2,15 +2,19 @@
 from src.data.demo_cases import demo_transaction, demo_review, local_model_evidence, DEMO_SEED
 
 
-def render_demo(st, analyze_live):
+def render_demo(st, analyze_live, *, local_only=False):
     st.title("AFDIS | Transaction review demo")
     st.caption("Two fixed synthetic transactions · no customer data")
-    mode = st.radio("Execution", ["Deterministic offline walkthrough", "Live AI (Together)"],
+    provider = "Local agents (Ollama)" if local_only else "Live AI (Together)"
+    mode = st.radio("Execution", ["Deterministic offline walkthrough", provider],
                     horizontal=True, key="demo_execution")
     offline = mode == "Deterministic offline walkthrough"
     if offline:
         st.info("Offline: actual local ML and seeded simulation when artifacts are available. "
                 "Illustrative rules replace vector search and LLM agents; final decision is a rule baseline.")
+    elif local_only:
+        st.info("Five agents share llama3.2:3b on this computer. TF-IDF retrieves rules locally. "
+                "The simulation uses the number of triggered checks. Agent responses may vary.")
     else:
         st.info("Live: existing ML, vector search and five LLM agents. Fixed inputs and MCTS seed; "
                 "LLM output and runtime can vary. Requires a Together API key.")
@@ -41,6 +45,12 @@ def render_demo(st, analyze_live):
                 except Exception:
                     result["model_evidence"] = None
             histories[key] = result
+        elif local_only:
+            try:
+                histories[key] = analyze_live(tx)
+            except Exception as exc:
+                st.error(f"Local analysis failed ({type(exc).__name__}). Check the ML setup and "
+                         "open Ollama with llama3.2:3b installed, or select the offline walkthrough.")
         else:
             from config import TOGETHER_API_KEY
             if not TOGETHER_API_KEY:
@@ -64,11 +74,12 @@ def render_demo(st, analyze_live):
                        "only the illustrative rule baseline is shown.")
         else:
             c1, c2, c3 = st.columns(3)
-            c1.metric("XGBoost score", f"{evidence['risk_score']:.3f}")
+            c1.metric("XGBoost score", f"{evidence['risk_score']:.4f}")
             c2.metric("Isolation Forest score", f"{evidence['anomaly_score']:.4f}")
             c3.metric("Simulation recommendation", evidence["mcts_action"])
             st.caption(f"{evidence['mcts_simulations']} seeded simulations; rule count substitutes for RAG hits.")
-            st.table(evidence["mcts_summary"])
+            with st.expander("Simulation details"):
+                st.table(evidence["mcts_summary"])
         st.subheader("Illustrative review rules")
         if result["signals"]:
             for signal in result["signals"]:
@@ -76,7 +87,7 @@ def render_demo(st, analyze_live):
         else:
             st.write("No walkthrough rules triggered.")
     else:
-        st.subheader(f"Evaluator decision: {result['decision']}")
+        st.subheader(f"Review decision: {result['decision']}")
         st.write(result["reason"])
         st.caption("Evaluator-reported confidence is not a validated probability.")
         for name, summary in result["agent_reasoning"].items():
